@@ -1,0 +1,125 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Orno <ornokhan707@gmail.com>
+Date: Sun, 20 Dec 2026 09:05:16 +0000
+Subject: [PATCH] Runtime: a stored colour the pass does not load keeps its
+ texels
+
+The `DontCare` to clear conversion in `target` applied to every
+colour, so a stored texture drawn tile by tile began each tile pass
+cleared over the whole attachment. The compositor packs its window
+surfaces into one stored texture and draws each tile with `DontCare`
+in subrect passes, later sampling the whole texture (measured on a
+Galaxy Tab S10 Ultra: 1730 subrect tile draws into one 1344x1152
+cache in a boot, login and Safari session). Clearing on each tile
+draw erased the sibling tiles, so later composites read them back
+as intermittent black window rectangles, present in some frames and
+not in others depending on pass order.
+
+So only a Memoryless scratch colour begins cleared, as the
+in-place `[[color(n)]]` reads need; a stored colour the pass does
+not load keeps its texels (`LOAD`, which also lets a hinted pass
+narrow its render area again, preserving the texels outside the
+hint). Verified on the device with the Safari start page scroll
+protocol: the longest pure-black run fell from 2652 to 442 pixels
+and pure-black pixels from 188k-256k to 79k-84k per frame, with the
+LoginWindow and Settings scenes unchanged. The new test expects a
+hinted stored DontCare colour to narrow and a Memoryless one to
+keep the full reach.
+
+Upstream-Status: Pending
+Signed-off-by: Orno <ornokhan707@gmail.com>
+---
+ crates/metal2vulkan-runtime/src/pass.rs       | 15 +++++-
+ .../metal2vulkan-runtime/src/tests/layouts.rs | 50 +++++++++++++++++++
+ 2 files changed, 64 insertions(+), 1 deletion(-)
+
+diff --git a/crates/metal2vulkan-runtime/src/pass.rs b/crates/metal2vulkan-runtime/src/pass.rs
+index 84e7d860aeb39d6dd7cfbab3613eb4b42c2bb8c1..3b1551333d6d548810f1c66ba394f6f7a065a8de 100644
+--- a/crates/metal2vulkan-runtime/src/pass.rs
++++ b/crates/metal2vulkan-runtime/src/pass.rs
+@@ -2411,10 +2411,23 @@ fn target(
+     // (Adreno) hands to that read as it is. A clear costs a tiled GPU a fill of its tile memory
+     // and no read of the image. The clear value the caller gave a colour it does not load is the
+     // default, zero.
++    // A stored colour is the exception: the compositor packs window surfaces into one
++    // stored texture and draws each tile with `DontCare` in subrect passes, later
++    // sampling the whole texture. Clearing it on each tile draw would erase the sibling
++    // tiles (black window rectangles on a Galaxy Tab S10 Ultra's Mali-G720), so a stored
++    // colour the pass does not load keeps its texels (`LOAD`, which also lets such a
++    // pass narrow its render area to the hint). Only Memoryless scratch colours begin
++    // cleared.
+     let load = match load == vk::AttachmentLoadOp::DONT_CARE
+         && attachment.aspects == vk::ImageAspectFlags::COLOR
+     {
+-        true => vk::AttachmentLoadOp::CLEAR,
++        true => {
++            if texture.descriptor().storage_mode == crate::StorageMode::Memoryless {
++                vk::AttachmentLoadOp::CLEAR
++            } else {
++                vk::AttachmentLoadOp::LOAD
++            }
++        }
+         false => load,
+     };
+     let layout = rendered_in(attachment.home);
+diff --git a/crates/metal2vulkan-runtime/src/tests/layouts.rs b/crates/metal2vulkan-runtime/src/tests/layouts.rs
+index 4996233228f0e6221c7c477a14226cd55de47e6d..e85f04bc6cb59ab8979ec3941f7260c34ad8a6ea 100644
+--- a/crates/metal2vulkan-runtime/src/tests/layouts.rs
++++ b/crates/metal2vulkan-runtime/src/tests/layouts.rs
+@@ -2589,6 +2589,56 @@ mod on_device {
+         });
+     }
+ 
++    /// A stored colour the pass does not load keeps its texels (`LOAD` in `target`), so a
++    /// hinted pass drawing one tile of a packed texture narrows and preserves the sibling
++    /// tiles; a Memoryless colour still begins cleared and keeps the full reach.
++    #[test]
++    fn render_area_hint_narrows_a_stored_dontcare_colour_only() {
++        const W: u32 = 128;
++        const H: u32 = 128;
++        each_device(Label::RenderAreaHintDepthStencil, |name, _, device| {
++            (device.grant_indices(crate::IndexClass::Texture, 4096, 1))
++                .unwrap_or_else(|error| panic!("{name}: {error}"));
++            let make = |storage_mode, index| {
++                let mut desc =
++                    TextureDescriptor::new(TextureType::Type2D, PixelFormat::RGBA8Unorm, W, H);
++                desc.usage = TextureUsage::RENDER_TARGET | TextureUsage::SHADER_READ;
++                desc.storage_mode = storage_mode;
++                device
++                    .new_texture(&desc, index)
++                    .unwrap_or_else(|error| panic!("{name}: {error}"))
++            };
++            let stored = make(StorageMode::Private, Some(4096));
++            let scratch = make(StorageMode::Memoryless, None);
++            let area = |color| {
++                let mut desc = RenderPassDescriptor::default();
++                desc.color_attachments[0].texture = Some(color);
++                desc.color_attachments[0].load_action = LoadAction::DontCare;
++                desc.color_attachments[0].store_action = StoreAction::Store;
++                desc.render_area_hint = Some([36, 40, 20, 24]);
++                let pass = crate::pass::Pass::check(device.core(), &desc)
++                    .unwrap_or_else(|error| panic!("{name}: {error}"));
++                let r = pass.render_area;
++                [
++                    r.offset.x,
++                    r.offset.y,
++                    r.extent.width as i32,
++                    r.extent.height as i32,
++                ]
++            };
++            assert_eq!(
++                area(stored),
++                [36, 40, 20, 24],
++                "{name}: a stored DontCare colour loads, so the hint narrows"
++            );
++            assert_eq!(
++                area(scratch),
++                [0, 0, W as i32, H as i32],
++                "{name}: a Memoryless DontCare colour begins cleared, so the reach stays full"
++            );
++        });
++    }
++
+     /// The discard variant can skip scratch outside the scissor. A visible clear, a
+     /// late store decision or an interruption must leave the original area in place.
+     #[test]

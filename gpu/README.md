@@ -592,7 +592,7 @@ fetch (`[[color(n)]]`) reads the current pixel with `subpassLoad` in `GENERAL` l
 Four changes to `metal2vulkan` brought the App Library comparison against
 the copy-form reference from about 73,662 differing pixels to zero.
 
-- Clear `DontCare` colour loads to zero.
+- Clear `DontCare` Memoryless colour loads to zero; a stored colour keeps its texels.
 - Without the feedback loop, [upstream](https://github.com/steelbrain/metal2vulkan/pull/62)
   enables `VK_EXT_rasterization_order_attachment_access` where available. With this
   feature, iDroid skips per-draw barriers after the first load-to-read barrier.
@@ -622,10 +622,15 @@ When the decoder can bound every draw by the union of its scissors, both
 dynamic rendering and render pass objects can narrow the render area to that
 area. This requires a load for every colour attachment, one sample, and no
 resolve, depth or stencil attachment that does not load or is not discarded.
-A colour the pass does not load begins cleared over the whole attachment, so
-its clear is never clipped to the hint: reads outside the hint must still
-answer zeros (measured on Mali-G720, where a clipped clear left stale texels
-that read back as black frames at the hint's bounds). The area expands to
+A Memoryless colour the pass does not load begins cleared over the whole
+attachment, so its clear is never clipped to the hint: reads outside the hint
+must still answer zeros (measured on Mali-G720, where a clipped clear left
+stale texels that read back as black frames at the hint's bounds). A stored
+colour the pass does not load keeps its texels instead: the compositor packs
+window surfaces into one stored texture and draws each tile with `DontCare`
+in subrect passes, later sampling the whole texture, so clearing on each
+tile draw erased sibling tiles (black window rectangles, also on Mali-G720).
+The area expands to
 tile boundaries. A visible clear, late store change or interruption keeps
 full coverage of the clear.
 

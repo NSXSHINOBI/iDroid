@@ -112,3 +112,4 @@ Runtime-keep-queued-index-releases-ahead-of-views.patch
 Forward-scalar-fragment-colors-from-known-struct-mem.patch
 Runtime-cache-permanent-graphics-pipeline-creation-f.patch
 Runtime-a-colour-the-pass-does-not-load-keeps-the-fu.patch
+Runtime-a-stored-colour-the-pass-does-not-load-keeps.patch
