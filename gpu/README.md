@@ -619,11 +619,15 @@ and load-to-read dependency stay in place. Late colour, depth, or stencil store 
 `StoreAndMultisampleResolve` and layered rendering keep their stores (`MultisampleResolve` passes with stand-in or copy-out resolves still discard the `Memoryless` multisample source while keeping the resolved image's store). Pass traces mark omitted stores as `~<colour_hex>` with an optional `:d` / `:s` / `:ds` suffix for discarded depth/stencil.
 
 When the decoder can bound every draw by the union of its scissors, both
-dynamic rendering and render pass objects can clip a scratch colour clear to
-that area. This requires a final discard of the scratch colours, a load for
-every retained colour, one sample, and no resolve, depth or stencil attachment.
-The area expands to tile boundaries. A visible clear, late store change or
-interruption keeps full coverage of the clear.
+dynamic rendering and render pass objects can narrow the render area to that
+area. This requires a load for every colour attachment, one sample, and no
+resolve, depth or stencil attachment that does not load or is not discarded.
+A colour the pass does not load begins cleared over the whole attachment, so
+its clear is never clipped to the hint: reads outside the hint must still
+answer zeros (measured on Mali-G720, where a clipped clear left stale texels
+that read back as black frames at the hint's bounds). The area expands to
+tile boundaries. A visible clear, late store change or interruption keeps
+full coverage of the clear.
 
 For ARM Mali drivers that report `VK_EXT_robustness2::nullDescriptor` (tested on
 Mali-G715 `v1.r54p3` / Pixel 9a and Mali-G2 Ultra NX `v1.r56p0` / MT6995),
